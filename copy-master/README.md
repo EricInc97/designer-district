@@ -302,6 +302,85 @@ your own campaign emails and reading them back is the point.
 select * from draft_improvements order by ended_at desc;
 ```
 
+## Verifying the site before writing
+
+`POST /api/verify-site` fetches the pages a visitor trying to book would
+actually land on and reports only what the markup proves.
+
+This exists because the research step was inventing its premise. It asked a
+language model "is there an after-hours booking gap?" and believed the answer.
+Checked against four live leads we had emailed or drafted for, **all four had
+online booking**:
+
+| Lead | What it actually runs | What we claimed |
+| --- | --- | --- |
+| Elase Westchase | Zenoti | "the only way to book is calling the listed number" |
+| Prime IV Dallas | Booker | "rescheduling after hours has no visible option" |
+| VIO Med Spa | Zenoti | "booking means picking a location and calling that team" |
+| Birmingham Skin | a `/schedule-online/` page | — |
+
+The Elase page we cited in a live send carried three booking links, one a
+direct Zenoti service URL. A model summarising a page is not a visitor looking
+at one.
+
+```bash
+curl -X POST https://copy-master-drab.vercel.app/api/verify-site \
+  -H "authorization: Bearer $COPY_MASTER_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"website":"https://elase.com/","page":"https://elase.com/locations/westchase/"}'
+```
+
+```json
+{
+  "verdict": "online_booking_found",
+  "can_claim_phone_only": false,
+  "skip_reason": "Online booking via Zenoti. The after-hours premise is false for this lead.",
+  "booking_platforms": ["Zenoti"]
+}
+```
+
+### The gate
+
+`can_claim_phone_only` is the whole point. It is true only when the evidence
+supports the pitch: a phone or form path and no way to book online. When it is
+false there is no verified friction, and the lead should be skipped rather than
+written about. A skip costs a lead; a false claim costs the domain.
+
+Three verdicts, and only one of them is permission to write:
+
+- `online_booking_found` — a booking platform or booking link was found. Skip.
+- `phone_only` — a phone or form path and nothing else. Safe to describe.
+- `unclear` — nothing readable, or no path of any kind found. Skip.
+
+Detection is layered so a single missed fingerprint does not pass a lead
+through: platform hosts (Zenoti, Mindbody, Booker, Vagaro, Boulevard, Acuity,
+Booksy and others), then known booking paths, then the wording of the link
+itself. Booker was caught on a live lead by wording alone before it was added
+as a fingerprint, which is the layering earning its keep.
+
+Every finding carries the page it came from and the snippet that proves it, so
+copy can quote evidence instead of paraphrasing a guess. Navigation repeats
+across pages, so duplicates are collapsed per page and target — one site
+produced 65 raw hits for what a visitor sees as a handful of buttons.
+
+### Wiring it in
+
+Call it after `Get a record` and before `Research`, then gate on it:
+
+1. `Verify Site` — HTTP Request to `/api/verify-site`, sending
+   `{"website": "{{ $json.fields.Website }}"}`.
+2. `Booking Verified?` — If node on `{{ $json.can_claim_phone_only }}`.
+   False goes to `Mark Skipped` with `{{ $json.skip_reason }}`.
+3. True continues to `Research`, which should be handed
+   `booking_platforms`, `phone_links` and `findings` so it describes the
+   evidence rather than reaching past it.
+
+It fetches a URL supplied by the caller, so it refuses anything that is not a
+public http(s) host: localhost, `.internal`, link-local metadata addresses and
+private IPv4 ranges are all rejected before any request goes out, and a
+non-web scheme such as `file://` is refused rather than coerced into a
+hostname. Five pages maximum, six second timeout each, 600 KB cap per page.
+
 ## Capture and A/B testing
 
 Supabase project: **Copy-master** (`npghxfkepowspnupsbcj`).
